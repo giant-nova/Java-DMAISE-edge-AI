@@ -1,0 +1,322 @@
+spring:
+  application:
+    name: industrial-safety-ecosystem
+
+  # =========================================================================
+  # Virtual Threads (Java 21) – enabled globally for Tomcat + task executors
+  # =========================================================================
+  threads:
+    virtual:
+      enabled: true
+
+  # =========================================================================
+  # Datasource – PostgreSQL (override per profile)
+  # =========================================================================
+  datasource:
+    url: jdbc:postgresql://localhost:5432/safety_db
+    username: ${DB_USER:safety_user}
+    password: ${DB_PASSWORD:safety_pass}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      pool-name: SafetyHikariPool
+      maximum-pool-size: 20
+      minimum-idle: 5
+      idle-timeout: 300000
+      max-lifetime: 1800000
+      connection-timeout: 30000
+
+  # =========================================================================
+  # JPA / Hibernate
+  # =========================================================================
+  jpa:
+    hibernate:
+      ddl-auto: validate          # use Flyway for schema migrations in prod
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        format_sql: true
+        default_schema: public
+    show-sql: false               # set true in dev profile
+
+  # =========================================================================
+  # Redis – session store & distributed cache
+  # =========================================================================
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+      password: ${REDIS_PASSWORD:}
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+
+  # =========================================================================
+  # Spring Cache
+  # =========================================================================
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=1000,expireAfterWrite=300s
+
+  # =========================================================================
+  # Security – OAuth2 Resource Server (JWT)
+  # =========================================================================
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Replace with your IdP's JWKS URI (Keycloak / Auth0 / Firebase)
+          jwk-set-uri: ${JWT_JWK_SET_URI:http://localhost:8180/realms/safety-realm/protocol/openid-connect/certs}
+
+  # =========================================================================
+  # Spring Cloud Stream – Kafka Function Bindings
+  # =========================================================================
+  cloud:
+    stream:
+      # Map functional beans to named bindings
+      function:
+        definition: telemetryConsumer;anomalyProducer;alertRouter
+
+      bindings:
+        # ── INBOUND: raw machine telemetry ──────────────────────────────
+        telemetryConsumer-in-0:
+          destination: sensor-telemetry-raw
+          group: safety-telemetry-group
+          consumer:
+            max-attempts: 3
+            back-off-initial-interval: 1000
+            back-off-max-interval: 10000
+            back-off-multiplier: 2.0
+
+        # ── OUTBOUND: detected anomalies → downstream processors ────────
+        anomalyProducer-out-0:
+          destination: sensor-anomaly-detected
+          producer:
+            required-groups: anomaly-persistence-group
+
+        # ── INBOUND: anomaly events → alert routing agent ───────────────
+        alertRouter-in-0:
+          destination: sensor-anomaly-detected
+          group: safety-alert-group
+
+        # ── OUTBOUND: high-severity alerts → FCM notification pipeline ──
+        alertRouter-out-0:
+          destination: safety-alert-fcm-queue
+          producer:
+            required-groups: fcm-notification-group
+
+      # Kafka-specific binder configuration
+      kafka:
+        binder:
+          brokers: ${KAFKA_BROKERS:localhost:9092}
+          auto-create-topics: true
+          min-partition-count: 3
+          replication-factor: 1         # increase to 3 in production
+
+        bindings:
+          telemetryConsumer-in-0:
+            consumer:
+              enable-dlq: true
+              dlq-name: sensor-telemetry-raw.DLQ
+              auto-commit-on-error: false
+              reset-offsets: false
+              start-offset: latest
+
+          anomalyProducer-out-0:
+            producer:
+              configuration:
+                acks: all
+                retries: 3
+                enable.idempotence: true
+
+# =============================================================================
+# Application-specific properties
+# =============================================================================
+app:
+
+  # ── JWT Configuration ──────────────────────────────────────────────────────
+  security:
+    jwt:
+      secret: ${JWT_SECRET:REPLACE_WITH_256_BIT_BASE64_ENCODED_SECRET_KEY_IN_PRODUCTION}
+      expiration-ms: 3600000        # 1 hour
+      refresh-expiration-ms: 86400000  # 24 hours
+      issuer: industrial-safety-ecosystem
+
+  # ── Firebase Configuration ─────────────────────────────────────────────────
+  firebase:
+    service-account-path: ${FIREBASE_SA_PATH:classpath:firebase-service-account.json}
+    project-id: ${FIREBASE_PROJECT_ID:your-firebase-project-id}
+    # App Check – enforce device integrity verification on Android client
+    app-check:
+      enabled: true
+      debug-token: ${FIREBASE_APP_CHECK_DEBUG_TOKEN:}  # CI/CD only
+
+  # ── LangChain4j / LLM Configuration ───────────────────────────────────────
+  ai:
+    # Primary provider: OpenAI GPT-4o
+    openai:
+      api-key: ${OPENAI_API_KEY:sk-REPLACE_WITH_YOUR_OPENAI_KEY}
+      model-name: gpt-4o
+      temperature: 0.1              # low temp for deterministic safety decisions
+      max-tokens: 1024
+      timeout-seconds: 30
+      log-requests: false
+      log-responses: false
+
+    # Fallback / local provider: Ollama (Mistral 7B)
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      model-name: mistral
+      temperature: 0.1
+      timeout-seconds: 60
+
+    # Agent memory window
+    memory:
+      max-messages: 20
+
+    # RAG / Embedding store
+    embedding:
+      store-type: pgvector           # in-memory | pgvector | pinecone
+      dimension: 384
+
+  # ── WebSocket / STOMP ─────────────────────────────────────────────────────
+  websocket:
+    allowed-origins:
+      - "http://localhost:3000"      # dev frontend
+      - "https://safety-dashboard.example.com"
+    stomp-endpoint: /ws-telemetry
+    app-destination-prefix: /app
+    topic-prefix: /topic
+    user-prefix: /user
+
+  # ── Telemetry Processing ──────────────────────────────────────────────────
+  telemetry:
+    anomaly-threshold:
+      temperature-celsius: 85.0
+      vibration-rms-mm-s: 12.5
+      pressure-bar: 200.0
+      current-amps: 50.0
+    broadcast-interval-ms: 500      # WebSocket push cadence
+
+  # ── Kafka Producer (manual templates, outside Cloud Stream) ──────────────
+  kafka:
+    bootstrap-servers: ${KAFKA_BROKERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+    consumer:
+      group-id: safety-manual-group
+      auto-offset-reset: latest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+
+# =============================================================================
+# Actuator – health, metrics, tracing
+# =============================================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,loggers,env,threaddump,heapdump
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: always
+      probes:
+        enabled: true              # Kubernetes liveness / readiness probes
+    prometheus:
+      enabled: true
+
+  # Prometheus metrics export
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+        step: 60s
+
+  # Micrometer – RED metrics and custom tags
+  metrics:
+    tags:
+      application: ${spring.application.name}
+      environment: ${spring.profiles.active:default}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        kafka.consumer.fetch.latency.avg: true
+      percentiles:
+        http.server.requests: 0.5, 0.90, 0.95, 0.99
+      slo:
+        http.server.requests: 100ms, 250ms, 500ms, 1s
+
+  # Distributed tracing – Zipkin via Micrometer Brave bridge
+  tracing:
+    enabled: true
+    sampling:
+      probability: 1.0             # 100% sampling in dev; reduce to 0.1 in prod
+    propagation:
+      type: b3_multi               # compatible with Zipkin & Jaeger
+
+  zipkin:
+    tracing:
+      endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
+      connect-timeout: 1s
+      read-timeout: 10s
+
+# =============================================================================
+# Logging
+# =============================================================================
+logging:
+  level:
+    root: INFO
+    com.industrial.safety: DEBUG
+    org.springframework.security: DEBUG
+    org.springframework.kafka: INFO
+    dev.langchain4j: DEBUG
+    org.hibernate.SQL: INFO
+  pattern:
+    console: "%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %clr(:){faint} %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}"
+    # Include trace/span IDs for Zipkin correlation
+    level: "%5p [${spring.application.name:},%X{traceId:-},%X{spanId:-}]"
+
+---
+# =============================================================================
+# DEV Profile Overrides
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: dev
+  jpa:
+    show-sql: true
+    hibernate:
+      ddl-auto: create-drop
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0
+
+---
+# =============================================================================
+# PROD Profile Overrides
+# =============================================================================
+spring:
+  config:
+    activate:
+      on-profile: prod
+  jpa:
+    show-sql: false
+    hibernate:
+      ddl-auto: validate
+
+management:
+  tracing:
+    sampling:
+      probability: 0.05            # 5% sampling in production
+
+logging:
+  level:
+    root: WARN
+    com.industrial.safety: INFO

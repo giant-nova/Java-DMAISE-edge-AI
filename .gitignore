@@ -1,0 +1,41 @@
+# =============================================================================
+# .gitignore for Industrial Safety Ecosystem (Java/Maven/Spring Boot)
+# =============================================================================
+
+# Maven
+target/
+*.class
+*.jar
+*.war
+*.ear
+
+# IDE files
+.idea/
+*.iws
+*.iml
+*.ipr
+.vscode/
+*.eclipse
+.classpath
+.project
+.settings/
+
+# Spring Boot
+spring-boot-*.log
+
+# Secrets – NEVER commit these
+src/main/resources/firebase-service-account.json
+*.env
+.env.*
+secrets/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Docker volumes (if mounted locally)
+docker/data/
