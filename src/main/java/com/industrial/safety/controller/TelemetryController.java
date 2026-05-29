@@ -1,11 +1,13 @@
 package com.industrial.safety.controller;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.industrial.safety.model.dto.TelemetryEventDto;
 import com.industrial.safety.service.TelemetryProcessingService;
 import io.micrometer.observation.annotation.Observed;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.handler.annotation.MessageMapping;
@@ -40,6 +42,8 @@ public class TelemetryController {
 
     private final TelemetryProcessingService telemetryProcessingService;
     private final SimpMessagingTemplate      messagingTemplate;
+    private final StringRedisTemplate          redisTemplate;
+    private final ObjectMapper                 objectMapper;
 
     // =========================================================================
     // REST Endpoints
@@ -127,11 +131,34 @@ public class TelemetryController {
     ) {
         if (principal == null) return;
         log.info("Machine subscription | machineId={} user={}", machineId, principal.getName());
-        // TODO: Fetch latest snapshot from cache and send to /user/queue/...
-        messagingTemplate.convertAndSendToUser(
-            principal.getName(),
-            "/queue/machines/" + machineId + "/snapshot",
-            "Subscribed to machine: " + machineId
-        );
+        
+        String key = "machine:snapshot:" + machineId;
+        String json = redisTemplate.opsForValue().get(key);
+        
+        if (json != null) {
+            try {
+                TelemetryEventDto snapshot = objectMapper.readValue(json, TelemetryEventDto.class);
+                messagingTemplate.convertAndSendToUser(
+                    principal.getName(),
+                    "/queue/machines/" + machineId + "/snapshot",
+                    snapshot
+                );
+                log.debug("Sent machine snapshot to user={} | machineId={}", principal.getName(), machineId);
+            } catch (Exception e) {
+                log.error("Failed to parse cached snapshot for machineId={}: {}", machineId, e.getMessage());
+                // Fallback to error message
+                messagingTemplate.convertAndSendToUser(
+                    principal.getName(),
+                    "/queue/machines/" + machineId + "/snapshot",
+                    "Error parsing snapshot for machine: " + machineId
+                );
+            }
+        } else {
+            messagingTemplate.convertAndSendToUser(
+                principal.getName(),
+                "/queue/machines/" + machineId + "/snapshot",
+                "No snapshot available for machine: " + machineId
+            );
+        }
     }
 }

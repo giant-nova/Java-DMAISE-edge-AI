@@ -240,20 +240,20 @@ Every major transaction is decorated with Micrometer’s `@Observed` annotation.
 The following items represent the current gaps and backlog that subsequent coding agents or developers must address to wire up the complete architecture:
 
 ### 1. Persistence Layer Wiring
-- [ ] **Telemetry Processing Integration**: In `TelemetryProcessingService.java` (lines 42, 130), inject the `MachineTelemetryRepository` and uncomment the persistence operation:
+- [x] **Telemetry Processing Integration**: In `TelemetryProcessingService.java` (lines 42, 130), inject the `MachineTelemetryRepository` and uncomment the persistence operation:
   ```java
   // TODO: telemetryRepository.save(mapToEntity(enrichedEvent));
   ```
-- [ ] **Entity Mapping**: Implement `mapToEntity(...)` in `TelemetryProcessingService.java` to convert `TelemetryEventDto` fields into the JPA model `MachineTelemetry`.
-- [ ] **Historical Context Aggregator**: In `SafetyAgentService.java` (lines 277-284), replace the placeholder `buildHistoricalContext(...)` method with an active query that reads the PostgreSQL database via `MachineTelemetryRepository` to count actual machine anomalies over the past 24 hours.
+- [x] **Entity Mapping**: Implement `mapToEntity(...)` in `TelemetryProcessingService.java` to convert `TelemetryEventDto` fields into the JPA model `MachineTelemetry`.
+- [x] **Historical Context Aggregator**: In `SafetyAgentService.java` (lines 277-284), replace the placeholder `buildHistoricalContext(...)` method with an active query that reads the PostgreSQL database via `MachineTelemetryRepository` to count actual machine anomalies over the past 24 hours.
 
 ### 2. Mobile Device FCM Registration & Querying
-- [ ] **Device Registration Repository**: Wire a JPA service (`DeviceRegistrationService`) to store and query operator device registration tokens based on their assigned facility zone.
-- [ ] **Token Population**: In `SafetyAgentService.java` (line 250-251), inject `DeviceRegistrationService` and query active device tokens matching the anomaly's `zone` to populate `.fcmTokens(...)` instead of sending an empty `List.of()`.
+- [x] **Device Registration Repository**: Wire a JPA service (`DeviceRegistrationService`) to store and query operator device registration tokens based on their assigned facility zone.
+- [x] **Token Population**: In `SafetyAgentService.java` (line 250-251), inject `DeviceRegistrationService` and query active device tokens matching the anomaly's `zone` to populate `.fcmTokens(...)` instead of sending an empty `List.of()`.
 
 ### 3. Controller Actions
-- [ ] **WebSocket Snapshots**: In `TelemetryController.java` (line 130), implement snapshot retrieval logic from the Redis cache in `subscribeMachine` and return the latest machine telemetry snapshot to the client queue topic (`/queue/machines/{machineId}/snapshot`).
-- [ ] **Alert Persistence and Retrieval**: In `AlertController.java` (line 30), inject `SafetyAlertRepository` (which maps to table `safety_alerts`), query active unacknowledged alerts in `getActiveAlerts()`, and persist the status update in `acknowledgeAlert()`.
+- [x] **WebSocket Snapshots**: In `TelemetryController.java` (line 130), implement snapshot retrieval logic from the Redis cache in `subscribeMachine` and return the latest machine telemetry snapshot to the client queue topic (`/queue/machines/{machineId}/snapshot`).
+- [x] **Alert Persistence and Retrieval**: In `AlertController.java` (line 30), inject `SafetyAlertRepository` (which maps to table `safety_alerts`), query active unacknowledged alerts in `getActiveAlerts()`, and persist the status update in `acknowledgeAlert()`.
 
 ---
 
@@ -266,4 +266,4 @@ This file (`project.md`) is designed to be the single source of truth for the pr
 
 ---
 
-*Last Updated: 2026-05-28 by Antigravity AI*
+*Last Updated: 2026-05-29 by Antigravity AI*

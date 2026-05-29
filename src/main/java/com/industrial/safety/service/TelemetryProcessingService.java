@@ -1,14 +1,17 @@
 package com.industrial.safety.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.industrial.safety.agent.SafetyAgentService;
 import com.industrial.safety.event.TelemetryEventPublisher;
 import com.industrial.safety.model.dto.TelemetryEventDto;
 import com.industrial.safety.model.entity.MachineTelemetry;
 import com.industrial.safety.model.entity.MachineTelemetry.Severity;
+import com.industrial.safety.repository.MachineTelemetryRepository;
 import io.micrometer.observation.annotation.Observed;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
@@ -36,11 +39,12 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class TelemetryProcessingService {
 
-    private final SimpMessagingTemplate   messagingTemplate;
-    private final SafetyAgentService      safetyAgentService;
-    private final TelemetryEventPublisher eventPublisher;
-    // TODO: Inject MachineTelemetryRepository once the persistence layer is wired
-    // private final MachineTelemetryRepository telemetryRepository;
+    private final SimpMessagingTemplate       messagingTemplate;
+    private final SafetyAgentService          safetyAgentService;
+    private final TelemetryEventPublisher      eventPublisher;
+    private final MachineTelemetryRepository   telemetryRepository;
+    private final StringRedisTemplate          redisTemplate;
+    private final ObjectMapper                 objectMapper;
 
     // ── Anomaly thresholds (injected from application.yml) ─────────────────────
     @Value("${app.telemetry.anomaly-threshold.temperature-celsius:85.0}")
@@ -114,6 +118,9 @@ public class TelemetryProcessingService {
         // 4 – Broadcast to WebSocket subscribers (all clients watching this machine)
         broadcastToWebSocket(enrichedEvent);
 
+        // Cache the latest machine telemetry snapshot in Redis
+        cacheMachineSnapshot(enrichedEvent);
+
         // 5 – If anomalous, delegate to AI agent (async) and publish to Kafka
         if (anomalyResult.isAnomaly()) {
             log.warn("ANOMALY DETECTED | machineId={} severity={} zone={}",
@@ -127,7 +134,7 @@ public class TelemetryProcessingService {
         }
 
         // 6 – Persist to database
-        // TODO: telemetryRepository.save(mapToEntity(enrichedEvent));
+        telemetryRepository.save(mapToEntity(enrichedEvent));
     }
 
     // =========================================================================
@@ -191,11 +198,47 @@ public class TelemetryProcessingService {
     }
 
     // =========================================================================
+    // Private – Redis Cache Update
+    // =========================================================================
+
+    private void cacheMachineSnapshot(TelemetryEventDto event) {
+        try {
+            String json = objectMapper.writeValueAsString(event);
+            String key = "machine:snapshot:" + event.getMachineId();
+            redisTemplate.opsForValue().set(key, json);
+            log.debug("Machine snapshot cached in Redis | key={}", key);
+        } catch (Exception ex) {
+            log.error("Failed to cache machine snapshot in Redis for machineId={}: {}", event.getMachineId(), ex.getMessage());
+        }
+    }
+
+    // =========================================================================
     // Helpers
     // =========================================================================
 
     private Severity max(Severity a, Severity b) {
         return a.ordinal() >= b.ordinal() ? a : b;
+    }
+
+    private MachineTelemetry mapToEntity(TelemetryEventDto dto) {
+        return MachineTelemetry.builder()
+            .id(dto.getId())
+            .machineId(dto.getMachineId())
+            .machineName(dto.getMachineName())
+            .zone(dto.getZone())
+            .temperatureCelsius(dto.getTemperatureCelsius())
+            .vibrationRmsMmS(dto.getVibrationRmsMmS())
+            .pressureBar(dto.getPressureBar())
+            .currentAmps(dto.getCurrentAmps())
+            .speedRpm(dto.getSpeedRpm())
+            .runtimeHours(dto.getRuntimeHours())
+            .anomaly(dto.isAnomaly())
+            .severity(dto.getSeverity())
+            .anomalyDescription(dto.getAnomalyDescription())
+            .recommendedAction(dto.getRecommendedAction())
+            .alertDispatched(dto.isAlertDispatched())
+            .recordedAt(dto.getRecordedAt())
+            .build();
     }
 
     private record AnomalyResult(boolean isAnomaly, Severity severity) {}

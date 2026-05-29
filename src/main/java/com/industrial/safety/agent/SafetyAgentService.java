@@ -7,7 +7,12 @@ import com.industrial.safety.config.AiConfig;
 import com.industrial.safety.event.TelemetryEventPublisher;
 import com.industrial.safety.model.dto.SafetyAlertDto;
 import com.industrial.safety.model.dto.TelemetryEventDto;
+import com.industrial.safety.model.entity.MachineTelemetry;
 import com.industrial.safety.model.entity.MachineTelemetry.Severity;
+import com.industrial.safety.model.entity.SafetyAlert;
+import com.industrial.safety.repository.MachineTelemetryRepository;
+import com.industrial.safety.repository.SafetyAlertRepository;
+import com.industrial.safety.service.DeviceRegistrationService;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.service.AiServices;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -55,12 +60,15 @@ import java.util.*;
 @RequiredArgsConstructor
 public class SafetyAgentService {
 
-    private final ChatLanguageModel      chatLanguageModel;
-    private final AiConfig               aiConfig;
-    private final FirebaseMessaging      firebaseMessaging;
-    private final TelemetryEventPublisher eventPublisher;
-    private final ObjectMapper           objectMapper;
-    private final MeterRegistry          meterRegistry;
+    private final ChatLanguageModel          chatLanguageModel;
+    private final AiConfig                   aiConfig;
+    private final FirebaseMessaging          firebaseMessaging;
+    private final TelemetryEventPublisher    eventPublisher;
+    private final ObjectMapper               objectMapper;
+    private final MeterRegistry              meterRegistry;
+    private final MachineTelemetryRepository telemetryRepository;
+    private final SafetyAlertRepository     safetyAlertRepository;
+    private final DeviceRegistrationService  deviceRegistrationService;
 
     @Value("${app.telemetry.anomaly-threshold.temperature-celsius:85.0}")
     private double temperatureThreshold;
@@ -155,6 +163,33 @@ public class SafetyAgentService {
         // ── Act on the assessment ────────────────────────────────────────────
         if (assessment.triggerAlert()) {
             SafetyAlertDto alert = buildAlert(telemetry, assessment);
+            
+            // Persist safety alert to safety_alerts
+            try {
+                MachineTelemetry telemetryEntity = telemetry.getId() != null ?
+                    telemetryRepository.findById(telemetry.getId()).orElse(null) : null;
+
+                SafetyAlert safetyAlert = SafetyAlert.builder()
+                    .id(alert.getAlertId())
+                    .machineId(alert.getMachineId())
+                    .machineName(alert.getMachineName())
+                    .zone(alert.getZone())
+                    .severity(alert.getSeverity())
+                    .title(alert.getTitle())
+                    .body(alert.getBody())
+                    .recommendedAction(alert.getRecommendedAction())
+                    .confidenceScore(alert.getConfidenceScore())
+                    .alertGeneratedAt(alert.getAlertGeneratedAt())
+                    .acknowledged(false)
+                    .telemetry(telemetryEntity)
+                    .build();
+
+                safetyAlertRepository.save(safetyAlert);
+                log.info("Safety alert persisted to DB | alertId={}", alert.getAlertId());
+            } catch (Exception ex) {
+                log.error("Failed to persist safety alert for machineId={}: {}", telemetry.getMachineId(), ex.getMessage(), ex);
+            }
+
             dispatchFcmNotification(alert);
             eventPublisher.publishAlert(alert);
             log.info("Safety alert dispatched | alertId={} machineId={} severity={}",
@@ -235,6 +270,11 @@ public class SafetyAgentService {
     // =========================================================================
 
     private SafetyAlertDto buildAlert(TelemetryEventDto telemetry, SafetyAssessment assessment) {
+        List<String> fcmTokens = List.of();
+        if (telemetry.getZone() != null && !telemetry.getZone().isBlank()) {
+            fcmTokens = deviceRegistrationService.getActiveFcmTokensByZone(telemetry.getZone());
+        }
+
         return SafetyAlertDto.builder()
             .alertId(UUID.randomUUID())
             .machineId(telemetry.getMachineId())
@@ -247,8 +287,7 @@ public class SafetyAgentService {
             .triggeringReading(telemetry)
             .confidenceScore(assessment.confidenceScore())
             .alertGeneratedAt(Instant.now())
-            // TODO: Inject actual FCM tokens from DeviceRegistrationService
-            .fcmTokens(List.of())
+            .fcmTokens(fcmTokens)
             .build();
     }
 
@@ -274,12 +313,17 @@ public class SafetyAgentService {
     }
 
     private String buildHistoricalContext(TelemetryEventDto telemetry) {
-        // TODO: Query last 24h anomaly count from MachineTelemetryRepository
-        // For now, return a placeholder that the LLM will factor into its assessment
+        Instant since = Instant.now().minus(java.time.Duration.ofHours(24));
+        List<?> recentAnomalies = telemetryRepository.findAnomaliesByMachineAndTimeRange(
+            telemetry.getMachineId(), since, Instant.now()
+        );
+        int anomalyCount = recentAnomalies.size();
+
         return String.format(
             "Machine has been running for %.1f hours since last maintenance. " +
-            "No recent anomaly history available (historical lookup not yet connected).",
-            telemetry.getRuntimeHours() != null ? telemetry.getRuntimeHours() : 0.0
+            "In the past 24 hours, this machine has experienced %d anomaly event(s).",
+            telemetry.getRuntimeHours() != null ? telemetry.getRuntimeHours() : 0.0,
+            anomalyCount
         );
     }
 
